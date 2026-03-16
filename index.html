@@ -1,0 +1,202 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Google Authenticator Export Tool</title>
+    <script src="assets/js/vendor/html5-qrcode.min.js"></script>
+    <script src="assets/js/vendor/protobuf.min.js"></script>
+    <script src="assets/js/vendor/qrcode.min.js"></script>
+    <style>
+        body { font-family: sans-serif; max-width: 800px; margin: auto; padding: 20px; background: #f4f4f9; }        
+        
+        .qr-grid { 
+            display: grid; 
+            grid-template-columns: 1fr; 
+            justify-items: center; 
+            gap: 30px; 
+            margin-top: 20px; 
+        }        
+        
+        .qr-item {
+            width: 100%;
+            max-width: 300px;
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            text-align: center;
+            background: white;
+            padding: 15px;
+            border-radius: 8px;
+            box-shadow: 0 2px 5px rgba(0,0,0,0.1);
+        }
+
+        /* Centers the QR image/canvas inside the generated div */
+        .qr-item div { display: flex; justify-content: center; margin-top: 10px; }
+        
+        h2 { color: #2c3e50; text-align: center; }
+        
+        #btn-restart {
+            background-color: #4a6cf7; 
+            color: white;
+            padding: 12px 24px;
+            border: none;
+            border-radius: 5px;
+            cursor: pointer;
+            font-size: 16px;
+            font-weight: bold;
+            transition: background 0.3s;
+        }
+
+        #btn-restart:hover { background-color: #6582f8; }
+
+        .info-box {
+            text-align: justify;
+            background: #e8f0fe;
+            border: 1px solid #c6dafc;
+            padding: 15px;
+            border-radius: 6px;
+            line-height: 1.5;
+        }
+
+        .security-note {
+            background: #e8f0fe; 
+            border-left: 5px solid #1a73e8; 
+            padding: 15px; 
+            margin-top: 30px;
+            font-size: 0.9em;
+        }
+    </style>
+</head>
+<body>
+
+    <h2>Google Authenticator Exporter</h2>
+    
+    <div class="info-box">
+        If you use Google Authenticator and need to migrate your accounts to another app or hardware token (like Yubikey), you might face difficulties. This is because Google uses a proprietary export format incompatible with most other authenticators.
+        This tool converts the Google Authenticator export QR Code into the standard format used by most authentication apps.<br><br>
+        <strong>How to use:</strong><br>
+        1 - In <strong>Google Authenticator</strong>, open the menu and select "Transfer accounts" → "Export accounts".<br>
+        2 - Select the accounts you want to export (it is recommended to select at most two at a time for better scanning).<br>
+        3 - A QR Code will be displayed on your phone.<br>
+        4 - Use your computer's camera on this page to scan that QR Code.<br>
+        5 - New QR Codes compatible with other apps will be generated below.<br>
+        6 - Scan or save these new codes into your new authenticator app.
+    </div>
+    
+    <div id="reader" style="margin-top: 20px;"></div>
+    
+    <div id="output" class="qr-grid"></div>
+
+    <div id="div-btn-read" style="text-align: center; margin-top: 30px; display: none">
+        <div style="width: 100%; border: 1px solid #4a6cf7; opacity: 0.3; margin-bottom: 20px;"></div>
+        <button id="btn-restart" onclick="window.location.reload()">
+            Scan Another QR Code
+        </button>
+    </div>
+
+    <div class="security-note">
+        <strong>Privacy Note:</strong> This tool works 100% offline once loaded. 
+        All code for reading and generating new QR Codes is executed locally in your browser (client-side). 
+        No data is uploaded or stored. Feel free to disconnect from the internet before scanning your codes.
+    </div>
+
+    <script>
+        // Google Authenticator Protobuf Format Definition
+        const root = protobuf.Root.fromJSON({
+            nested: {
+                MigrationPayload: {
+                    fields: {
+                        otpParameters: { rule: "repeated", type: "OtpParameters", id: 1 }
+                    },
+                    nested: {
+                        OtpParameters: {
+                            fields: {
+                                secret: { type: "bytes", id: 1 },
+                                name: { type: "string", id: 2 },
+                                issuer: { type: "string", id: 3 },
+                                algorithm: { type: "int32", id: 4 },
+                                digits: { type: "int32", id: 5 },
+                                type: { type: "int32", id: 6 }
+                            }
+                        }
+                    }
+                }
+            }
+        });
+
+        const MigrationPayload = root.lookupType("MigrationPayload");
+
+        // Initialize Camera Scanner
+        const html5QrCode = new Html5Qrcode("reader");
+        
+        html5QrCode.start(
+            { facingMode: "environment" }, 
+            { fps: 10, qrbox: { width: 300, height: 300 } },
+            (decodedText) => {
+                if (decodedText.startsWith("otpauth-migration://offline?data=")) {
+                    processGoogleQR(decodedText);
+                }
+            }
+        ).catch(err => console.error("Camera error: ", err));
+
+        function base32Encode(buffer) {
+            const alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
+            let bits = 0;
+            let value = 0;
+            let output = "";
+            for (let i = 0; i < buffer.length; i++) {
+                value = (value << 8) | buffer[i];
+                bits += 8;
+                while (bits >= 5) {
+                    output += alphabet[(value >>> (bits - 5)) & 31];
+                    bits -= 5;
+                }
+            }
+            if (bits > 0) output += alphabet[(value << (5 - bits)) & 31];
+            return output;
+        }
+
+        function processGoogleQR(uri) {
+            try {
+                const urlParams = new URLSearchParams(new URL(uri).search);
+                const data = urlParams.get("data");
+                const buffer = Uint8Array.from(atob(data), c => c.charCodeAt(0));
+                const message = MigrationPayload.decode(buffer);
+                const accounts = MigrationPayload.toObject(message).otpParameters;
+
+                document.getElementById('output').innerHTML = ""; 
+
+                accounts.forEach((acc, index) => {
+                    const secretBase32 = base32Encode(acc.secret);
+                    const label = acc.issuer ? `${acc.issuer}:${acc.name}` : acc.name;
+                    const cleanIssuer = acc.issuer || "Service";
+                    
+                    // Standard OTPAuth URI format
+                    const otpauthUri = `otpauth://totp/${encodeURIComponent(label)}?secret=${secretBase32}&issuer=${encodeURIComponent(cleanIssuer)}`;
+                    
+                    renderNewQR(otpauthUri, label, index);
+                });
+
+                document.getElementById('div-btn-read').style.display = 'block';
+                html5QrCode.stop(); 
+            } catch (e) {
+                alert("Error decoding Google QR Code: " + e.message);
+            }
+        }
+
+        function renderNewQR(uri, label, id) {
+            const container = document.createElement("div");
+            container.className = "qr-item";
+            container.innerHTML = `<p><strong>${label}</strong></p><div id="qr-${id}"></div>`;
+            document.getElementById('output').appendChild(container);
+
+            new QRCode(document.getElementById(`qr-${id}`), {
+                text: uri,
+                width: 180,
+                height: 180
+            });
+        }
+    </script>
+</body>
+</html>
